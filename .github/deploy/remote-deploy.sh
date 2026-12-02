@@ -16,6 +16,8 @@ SUPERADMIN_API_URL="${SUPERADMIN_API_URL:-https://$SUPERADMIN_API_DOMAIN}"
 TLS_EMAIL="${TLS_EMAIL:-}"
 DB_SEED_FILE="${DB_SEED_FILE:-dollara/api/database/init.sql}"
 SUPERADMIN_DB_SEED_FILE="${SUPERADMIN_DB_SEED_FILE:-super_admin/api/database/master.sql}"
+# The address CI reaches this server at (EC2_HOST).
+SERVER_ADDRESS="${SERVER_ADDRESS:-}"
 case "${MYSQL_REMOTE_ACCESS:-1}" in
   1|true|TRUE|yes|on) MYSQL_REMOTE_ACCESS=1 ;;
   *) MYSQL_REMOTE_ACCESS=0 ;;
@@ -26,7 +28,7 @@ esac
 # each application's settings must come only from its own .env file.
 export -n APP_DIR DOMAIN API_DOMAIN ADMIN_DOMAIN AFFILIATE_DOMAIN AGENT_DOMAIN \
   SUPERADMIN_DOMAIN SUPERADMIN_API_DOMAIN SITE_URL API_URL SUPERADMIN_API_URL \
-  TLS_EMAIL DB_SEED_FILE SUPERADMIN_DB_SEED_FILE MYSQL_REMOTE_ACCESS
+  TLS_EMAIL DB_SEED_FILE SUPERADMIN_DB_SEED_FILE MYSQL_REMOTE_ACCESS SERVER_ADDRESS
 
 PRODUCT_API="dollara/api"
 SUPERADMIN_API="super_admin/api"
@@ -211,8 +213,29 @@ db_setting() {
   printf '%s' "$default"
 }
 
+# Every address this server answers to. A MySQL host among them (127.0.0.1,
+# the private IP, the public IP, or EC2_HOST itself) means the MySQL server
+# that server-setup.sh installed here.
+self_addresses() {
+  local token
+  printf '%s\n' localhost 127.0.0.1 ::1 "$SERVER_ADDRESS" "$(hostname)"
+  hostname -I 2>/dev/null | tr ' ' '\n' || true
+  # The public IPv4 address is not on any interface; ask the EC2 metadata service.
+  token="$(curl -fsS --max-time 2 -X PUT http://169.254.169.254/latest/api/token \
+    -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' 2>/dev/null || true)"
+  if [[ -n "$token" ]]; then
+    curl -fsS --max-time 2 -H "X-aws-ec2-metadata-token: $token" \
+      http://169.254.169.254/latest/meta-data/public-ipv4 2>/dev/null || true
+    echo
+  fi
+}
+SELF_ADDRESSES=" $(self_addresses | tr -s '[:space:]' ' ') "
+is_loopback() { [[ "$1" == localhost || "$1" == 127.0.0.1 || "$1" == ::1 ]]; }
+
 # read_db_settings FILE DEFAULT_DATABASE PREFIX... sets DB_HOST, DB_PORT,
-# DB_USER, DB_PASS and DB_NAME, which db_exec connects with.
+# DB_USER, DB_PASS and DB_NAME as the application uses them, and DB_LOCAL=1
+# when DB_HOST is this server. db_exec then connects over 127.0.0.1, so the
+# deploy's own work does not depend on the security group.
 read_db_settings() {
   local file="$1" default_name="$2"
   shift 2
@@ -223,12 +246,21 @@ read_db_settings() {
   DB_NAME="$(db_setting "$file" DATABASE "$default_name" "$@")"
   DB_HOST="${DB_HOST:-localhost}"
   DB_PORT="${DB_PORT:-3306}"
+  if [[ "$SELF_ADDRESSES" == *" $DB_HOST "* ]]; then
+    DB_LOCAL=1
+    DB_CONNECT_HOST=127.0.0.1
+  else
+    DB_LOCAL=0
+    DB_CONNECT_HOST="$DB_HOST"
+  fi
 }
 read_product_db() { read_db_settings "$API_ENV_FILE" dollara MYSQL_; }
 read_superadmin_db() { read_db_settings "$SUPERADMIN_ENV_FILE" dollara_master MASTER_MYSQL_ MYSQL_; }
 
-db_exec() { MYSQL_PWD="$DB_PASS" mysql --protocol=TCP -h "$DB_HOST" -P "$DB_PORT" -u "$DB_USER" "$@"; }
-is_local_db() { [[ "$DB_HOST" == localhost || "$DB_HOST" == 127.0.0.1 ]]; }
+db_exec() { MYSQL_PWD="$DB_PASS" mysql --protocol=TCP -h "$DB_CONNECT_HOST" -P "$DB_PORT" -u "$DB_USER" "$@"; }
+is_local_db() { [[ "$DB_LOCAL" == 1 ]]; }
+
+log "This server's addresses:$(tr -s ' ' <<< "$SELF_ADDRESSES" | sed 's/ $//')"
 
 # Both applications may share one account on the local server, but then its
 # password must match: provisioning sets the account's password from each file.
@@ -248,7 +280,12 @@ setup_database() {
   [[ "$DB_NAME" =~ ^[A-Za-z0-9_]+$ ]] || die "$label: MySQL database may contain only letters, numbers and underscore"
 
   if is_local_db; then
-    log "$label: creating the local MySQL database $DB_NAME"
+    # The application reaches a non-loopback address of this server (its
+    # private or public IP) only while MySQL listens on 0.0.0.0.
+    if ! is_loopback "$DB_HOST" && [[ "$MYSQL_REMOTE_ACCESS" != 1 ]]; then
+      die "$label: MySQL host $DB_HOST is this server's network address, which needs MYSQL_REMOTE_ACCESS=1 (MySQL on 0.0.0.0); otherwise set the host to 127.0.0.1"
+    fi
+    log "$label: MySQL host $DB_HOST is this server; creating database $DB_NAME and user $DB_USER"
     local mysql_version db_collation escaped_pass remote_account_sql
     mysql_version="$(sudo mysql --batch --skip-column-names -e 'SELECT VERSION()' 2>/dev/null || true)"
     [[ -n "$mysql_version" ]] || die "Cannot administer the local MySQL server with sudo mysql"
@@ -292,8 +329,12 @@ SQL
   esac
   [[ -f "$seed_path" ]] || die "$label: database seed file not found: $seed_path"
 
-  table_count="$(db_exec --batch --skip-column-names -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='${DB_NAME}'" 2>/dev/null)" \
-    || die "$label: cannot connect to MySQL at $DB_HOST:$DB_PORT as $DB_USER"
+  if ! table_count="$(db_exec --batch --skip-column-names -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='${DB_NAME}'" 2>/dev/null)"; then
+    if is_local_db; then
+      die "$label: cannot connect to the MySQL server on this machine as $DB_USER"
+    fi
+    die "$label: cannot connect to MySQL at $DB_HOST:$DB_PORT as $DB_USER. $DB_HOST is not this server (this server is:${SELF_ADDRESSES% }), so it is treated as an external database. To use the MySQL on this server, set the host to 127.0.0.1 or this server's IP in the .env secret."
+  fi
   # The marker exists only while an import is unfinished. Without it, a failed
   # import would leave some tables behind and every later deploy would skip it.
   import_marker="$APP_DIR/.deploy/db-import-pending-${DB_NAME}"
@@ -321,6 +362,18 @@ SQL
     echo "Imported $(db_exec --batch --skip-column-names -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='${DB_NAME}'") tables"
   else
     echo "$DB_NAME already has $table_count tables; baseline import skipped"
+  fi
+
+  # The deploy used 127.0.0.1; the application connects to DB_HOST. For this
+  # server's public IP that connection leaves through AWS and comes back, so
+  # the security group must allow it.
+  if is_local_db && ! is_loopback "$DB_HOST"; then
+    if MYSQL_PWD="$DB_PASS" mysql --protocol=TCP --connect-timeout=10 -h "$DB_HOST" -P "$DB_PORT" -u "$DB_USER" \
+      -e 'SELECT 1' "$DB_NAME" >/dev/null 2>&1; then
+      echo "OK   $label reaches MySQL at $DB_HOST:$DB_PORT as $DB_USER"
+    else
+      die "$label: MySQL is ready, but the application cannot reach it at $DB_HOST:$DB_PORT (the host in its .env). Allow inbound TCP $DB_PORT from 0.0.0.0/0 (or this server's IP) in the EC2 security group, or set the host to 127.0.0.1 in the .env secret; MySQL stays reachable from outside either way."
+    fi
   fi
 }
 

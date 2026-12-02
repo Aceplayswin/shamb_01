@@ -24,15 +24,18 @@
 #   PYTHON_VERSION, APP_DIR, DB_SEED_FILE, SUPERADMIN_DB_SEED_FILE,
 #   MYSQL_REMOTE_ACCESS.
 #
-# Databases (each API whose MySQL host is 127.0.0.1/localhost): the deploy
-# installs MySQL on the instance, adds 2 GB swap if none exists, creates the
-# database and user named in that API's .env, and imports its seed while the
-# database is empty: DB_SEED_FILE (dollara/api/database/init.sql) for the
-# product database and SUPERADMIN_DB_SEED_FILE (super_admin/api/database/
-# master.sql) for the Super Admin master database. MYSQL_REMOTE_ACCESS
-# (default 1) binds MySQL to 0.0.0.0 and grants each user@'%'. Remote clients
-# also need inbound TCP 3306 in the EC2 security group; restrict that rule to
-# trusted IP addresses. Set it to 0 to return MySQL to localhost only.
+# Server and databases, in order: add 2 GB swap if the server has none, install
+# MySQL, make it listen on 0.0.0.0 (MYSQL_REMOTE_ACCESS, default 1; 0 keeps it
+# on localhost), then for each API whose MySQL host is this server (127.0.0.1,
+# localhost, EC2_HOST, or the server's private or public IP): create the
+# database and user named in that API's .env, grant the user that database
+# (user@'localhost' and, with remote access, user@'%'), and import its seed
+# while the database is empty: DB_SEED_FILE (dollara/api/database/init.sql)
+# for the product database and SUPERADMIN_DB_SEED_FILE (super_admin/api/
+# database/master.sql) for the Super Admin master database. Any other MySQL host
+# is used as an external database. Clients outside the server, and an API whose
+# .env names the server's public IP, need inbound TCP 3306 in the EC2 security
+# group; 127.0.0.1 in the .env avoids that for the APIs.
 #
 # DNS: every domain above needs an A record for EC2_HOST, and the security group
 # must allow inbound 80 and 443, before certificates can be issued.
@@ -245,25 +248,10 @@ jobs:
           EOF
           ssh server 'printf "connected: user=%s host=%s\n" "$(id -un)" "$(hostname)"'
 
-      - name: Install server software and create the application directory
-        env:
-          API_ENV: ${{ secrets.API_ENV }}
-          SUPERADMIN_API_ENV: ${{ secrets.SUPERADMIN_API_ENV }}
+      - name: Swap, MySQL (on 0.0.0.0), Node.js, PM2 and Nginx
         run: |
-          env_value() {
-            printf '%s\n' "$1" | tr -d '\r' | sed -n "s/^[[:space:]]*$2[[:space:]]*=[[:space:]]*//p" | tail -n1 | tr -d "\"' "
-          }
-          # super_admin/api reads MASTER_MYSQL_HOST and falls back to MYSQL_HOST.
-          superadmin_db_host="$(env_value "$SUPERADMIN_API_ENV" MASTER_MYSQL_HOST)"
-          [ -n "$superadmin_db_host" ] || superadmin_db_host="$(env_value "$SUPERADMIN_API_ENV" MYSQL_HOST)"
-          local_db=0
-          for db_host in "$(env_value "$API_ENV" MYSQL_HOST)" "$superadmin_db_host"; do
-            case "$db_host" in
-              ""|localhost|127.0.0.1) local_db=1 ;;
-            esac
-          done
           scp "$RUNNER_TEMP/release/.github/deploy/server-setup.sh" server:/tmp/ranamatch-server-setup.sh
-          ssh server "sudo env APP_DIR='$APP_DIR' DEPLOY_USER='$EC2_USER' NODE_MAJOR='$NODE_MAJOR' ENABLE_TLS=1 LOCAL_DB='$local_db' MYSQL_REMOTE_ACCESS='$MYSQL_REMOTE_ACCESS' bash /tmp/ranamatch-server-setup.sh < /dev/null && rm -f /tmp/ranamatch-server-setup.sh"
+          ssh server "sudo env APP_DIR='$APP_DIR' DEPLOY_USER=\"\$(id -un)\" NODE_MAJOR='$NODE_MAJOR' ENABLE_TLS=1 MYSQL_REMOTE_ACCESS='$MYSQL_REMOTE_ACCESS' bash /tmp/ranamatch-server-setup.sh < /dev/null && rm -f /tmp/ranamatch-server-setup.sh"
 
       - name: Upload release
         run: |
@@ -298,12 +286,13 @@ jobs:
           write_remote_env API_ENV "$API_ENV" dollara/api/.env
           write_remote_env SUPERADMIN_API_ENV "$SUPERADMIN_API_ENV" super_admin/api/.env
 
-      - name: Configure databases, Nginx, PM2 and scheduled jobs
+      - name: Databases and users, seed import, Nginx, PM2 and scheduled jobs
         env:
           DB_SEED_FILE: ${{ vars.DB_SEED_FILE || 'dollara/api/database/init.sql' }}
           SUPERADMIN_DB_SEED_FILE: ${{ vars.SUPERADMIN_DB_SEED_FILE || 'super_admin/api/database/master.sql' }}
         run: |
-          ssh server "APP_DIR='$APP_DIR' SITE_URL='$SITE_URL' API_URL='$API_URL' SUPERADMIN_API_URL='$SUPERADMIN_API_URL' DOMAIN='$DOMAIN' API_DOMAIN='$API_DOMAIN' ADMIN_DOMAIN='$ADMIN_DOMAIN' AFFILIATE_DOMAIN='$AFFILIATE_DOMAIN' AGENT_DOMAIN='$AGENT_DOMAIN' SUPERADMIN_DOMAIN='$SUPERADMIN_DOMAIN' SUPERADMIN_API_DOMAIN='$SUPERADMIN_API_DOMAIN' TLS_EMAIL='$TLS_EMAIL' DB_SEED_FILE='$DB_SEED_FILE' SUPERADMIN_DB_SEED_FILE='$SUPERADMIN_DB_SEED_FILE' MYSQL_REMOTE_ACCESS='$MYSQL_REMOTE_ACCESS' bash '$APP_DIR/.github/deploy/remote-deploy.sh'"
+          server_address="$(printf '%s' "$EC2_HOST" | tr -d '[:space:]')"
+          ssh server "SERVER_ADDRESS='$server_address' APP_DIR='$APP_DIR' SITE_URL='$SITE_URL' API_URL='$API_URL' SUPERADMIN_API_URL='$SUPERADMIN_API_URL' DOMAIN='$DOMAIN' API_DOMAIN='$API_DOMAIN' ADMIN_DOMAIN='$ADMIN_DOMAIN' AFFILIATE_DOMAIN='$AFFILIATE_DOMAIN' AGENT_DOMAIN='$AGENT_DOMAIN' SUPERADMIN_DOMAIN='$SUPERADMIN_DOMAIN' SUPERADMIN_API_DOMAIN='$SUPERADMIN_API_DOMAIN' TLS_EMAIL='$TLS_EMAIL' DB_SEED_FILE='$DB_SEED_FILE' SUPERADMIN_DB_SEED_FILE='$SUPERADMIN_DB_SEED_FILE' MYSQL_REMOTE_ACCESS='$MYSQL_REMOTE_ACCESS' bash '$APP_DIR/.github/deploy/remote-deploy.sh'"
 
       - name: Public smoke test
         run: |
