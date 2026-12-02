@@ -2,7 +2,7 @@
 # super_admin/).
 #
 # Required GitHub Actions secrets:
-#   EC2_HOST      Server address (18.60.63.54)
+#   EC2_HOST      Server address (18.61.93.166)
 #   EC2_USER      SSH user for the instance (normally ubuntu)
 #   EC2_SSH_KEY   Full contents of Ranamatch.pem
 #
@@ -214,20 +214,29 @@ jobs:
         env:
           EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
         run: |
+          # A pasted secret often carries a trailing newline or space.
+          host="$(printf '%s' "$EC2_HOST" | tr -d '[:space:]')"
+          user="$(printf '%s' "$EC2_USER" | tr -d '[:space:]')"
           install -m 700 -d ~/.ssh
           printf '%s\n' "$EC2_SSH_KEY" | tr -d '\r' > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
           for attempt in 1 2 3 4 5; do
-            if ssh-keyscan -T 10 -p "$SSH_PORT" -H "$EC2_HOST" >> ~/.ssh/known_hosts 2>/dev/null; then
+            if ssh-keyscan -T 10 -p "$SSH_PORT" -H "$host" >> ~/.ssh/known_hosts 2>"$RUNNER_TEMP/keyscan.err"; then
               break
             fi
-            [ "$attempt" = 5 ] && { echo "::error::SSH port $SSH_PORT on $EC2_HOST is unreachable"; exit 1; }
+            if [ "$attempt" = 5 ]; then
+              cat "$RUNNER_TEMP/keyscan.err" >&2 || true
+              timeout 15 bash -c "exec 3<>/dev/tcp/$host/$SSH_PORT" \
+                || echo "TCP connect to port $SSH_PORT failed: check that the instance is running, EC2_HOST is its current public IP, and the security group allows inbound $SSH_PORT from 0.0.0.0/0"
+              echo "::error::SSH port $SSH_PORT on EC2_HOST is unreachable"
+              exit 1
+            fi
             sleep 5
           done
           cat > ~/.ssh/config <<EOF
           Host server
-            HostName $EC2_HOST
-            User $EC2_USER
+            HostName $host
+            User $user
             Port $SSH_PORT
             IdentityFile ~/.ssh/deploy_key
             IdentitiesOnly yes
