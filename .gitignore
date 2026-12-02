@@ -57,5 +57,7 @@ coverage/
 *.ppk
 *.ps1
 *.sh
+# Deployment scripts are source; keep only unrelated local shell helpers ignored.
+!.github/deploy/*.sh
 winco/
 .env

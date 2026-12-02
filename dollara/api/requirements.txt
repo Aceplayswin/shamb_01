@@ -1,6 +1,9 @@
 Django>=5.1,<5.2
 djangorestframework>=3.15,<4
 strawberry-graphql[django]>=0.252,<0.300
+# strawberry 0.299 accepts graphql-core 3.3, which no longer exports
+# graphql.execution.ExecutionContext; a fresh install then fails at import.
+graphql-core>=3.2,<3.3
 mysqlclient>=2.2,<3
 channels>=4.1,<5
 daphne>=4.1,<5

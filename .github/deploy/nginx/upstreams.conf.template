@@ -1,0 +1,40 @@
+# Shared HTTP-level configuration for all Ranamatch services.
+map $http_upgrade $ranamatch_connection_upgrade {
+    default upgrade;
+    ''      '';
+}
+
+upstream ranamatch_web {
+    server 127.0.0.1:3000;
+    keepalive 32;
+}
+
+upstream ranamatch_superadmin_web {
+    server 127.0.0.1:3001;
+    keepalive 16;
+}
+
+upstream ranamatch_admin {
+    server 127.0.0.1:3002;
+    keepalive 16;
+}
+
+upstream ranamatch_affiliate {
+    server 127.0.0.1:3003;
+    keepalive 16;
+}
+
+upstream ranamatch_agent {
+    server 127.0.0.1:3004;
+    keepalive 16;
+}
+
+upstream ranamatch_api {
+    server 127.0.0.1:5000;
+    keepalive 32;
+}
+
+upstream ranamatch_superadmin_api {
+    server 127.0.0.1:8000;
+    keepalive 16;
+}

@@ -1,0 +1,320 @@
+# CI/CD for Ranamatch (product apps under dollara/ and the Super Admin under
+# super_admin/).
+#
+# Required GitHub Actions secrets:
+#   EC2_HOST      Server address (18.60.63.54)
+#   EC2_USER      SSH user for the instance (normally ubuntu)
+#   EC2_SSH_KEY   Full contents of Ranamatch.pem
+#
+# Strongly recommended secrets:
+#   API_ENV             Complete production dollara/api/.env.
+#   SUPERADMIN_API_ENV  Complete production super_admin/api/.env.
+# When one is omitted, the first deploy creates a working local-MySQL
+# configuration for that API with random secrets. Integration credentials
+# (game aggregator, payment gateways) must then be added to API_ENV before those
+# features can work. While PRODUCT_CONFIG_TOKEN is empty in dollara/api/.env,
+# every deploy fills it from the Super Admin product whose backend URL is
+# API_URL. The product API reaches Super Admin at SUPER_ADMIN_URL (default
+# http://localhost:8000), so super_admin/api ALLOWED_HOSTS must include that
+# host. Each API's ALLOWED_HOSTS must also include its own public domain.
+#
+# Optional repository variables override the production defaults below:
+#   DOMAIN, API_DOMAIN, ADMIN_DOMAIN, AFFILIATE_DOMAIN, AGENT_DOMAIN,
+#   SUPERADMIN_DOMAIN, SUPERADMIN_API_DOMAIN, TLS_EMAIL, SSH_PORT, NODE_MAJOR,
+#   PYTHON_VERSION, APP_DIR, DB_SEED_FILE, SUPERADMIN_DB_SEED_FILE,
+#   MYSQL_REMOTE_ACCESS.
+#
+# Databases (each API whose MySQL host is 127.0.0.1/localhost): the deploy
+# installs MySQL on the instance, adds 2 GB swap if none exists, creates the
+# database and user named in that API's .env, and imports its seed while the
+# database is empty: DB_SEED_FILE (dollara/api/database/init.sql) for the
+# product database and SUPERADMIN_DB_SEED_FILE (super_admin/api/database/
+# master.sql) for the Super Admin master database. MYSQL_REMOTE_ACCESS
+# (default 1) binds MySQL to 0.0.0.0 and grants each user@'%'. Remote clients
+# also need inbound TCP 3306 in the EC2 security group; restrict that rule to
+# trusted IP addresses. Set it to 0 to return MySQL to localhost only.
+#
+# DNS: every domain above needs an A record for EC2_HOST, and the security group
+# must allow inbound 80 and 443, before certificates can be issued.
+
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ranamatch-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  APP_DIR: ${{ vars.APP_DIR || '/var/www/ranamatch' }}
+  NODE_MAJOR: ${{ vars.NODE_MAJOR || '20' }}
+  PYTHON_VERSION: ${{ vars.PYTHON_VERSION || '3.12' }}
+  DOMAIN: ${{ vars.DOMAIN || 'ranamatch.com' }}
+  API_DOMAIN: ${{ vars.API_DOMAIN || 'api.ranamatch.com' }}
+  ADMIN_DOMAIN: ${{ vars.ADMIN_DOMAIN || 'admin.ranamatch.com' }}
+  AFFILIATE_DOMAIN: ${{ vars.AFFILIATE_DOMAIN || 'affiliate.ranamatch.com' }}
+  AGENT_DOMAIN: ${{ vars.AGENT_DOMAIN || 'agent.ranamatch.com' }}
+  SUPERADMIN_DOMAIN: ${{ vars.SUPERADMIN_DOMAIN || 'superadmin.ranamatch.com' }}
+  SUPERADMIN_API_DOMAIN: ${{ vars.SUPERADMIN_API_DOMAIN || 'api.superadmin.ranamatch.com' }}
+  TLS_EMAIL: ${{ vars.TLS_EMAIL }}
+  # Always exactly '0' or '1' (comparison is case-insensitive); unset means on.
+  MYSQL_REMOTE_ACCESS: ${{ contains(fromJSON('["0","false","no","off"]'), vars.MYSQL_REMOTE_ACCESS) && '0' || '1' }}
+
+jobs:
+  build:
+    name: Build & check
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_MAJOR }}
+          cache: npm
+          cache-dependency-path: |
+            dollara/web/package-lock.json
+            dollara/admin/package-lock.json
+            dollara/affiliate/package-lock.json
+            dollara/agent/package-lock.json
+            super_admin/web/package-lock.json
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: |
+            dollara/api/requirements.txt
+            super_admin/api/requirements.txt
+
+      - name: Resolve production URLs
+        run: bash .github/deploy/ci-resolve-urls.sh | tee -a "$GITHUB_ENV"
+
+      - name: APIs — install and check
+        env:
+          NODE_ENV: production
+          DJANGO_SECRET_KEY: ci-only-secret
+          JWT_SECRET: ci-only-jwt-secret
+          JWT_REFRESH_SECRET: ci-only-refresh-secret
+          ALLOWED_HOSTS: localhost,127.0.0.1
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential default-libmysqlclient-dev pkg-config
+          python -m pip install --upgrade pip
+          for api in dollara/api super_admin/api; do
+            echo "==> Checking $api"
+            python -m venv "$RUNNER_TEMP/venv-${api%%/*}"
+            "$RUNNER_TEMP/venv-${api%%/*}/bin/pip" install -r "$api/requirements.txt"
+            (cd "$api" && "$RUNNER_TEMP/venv-${api%%/*}/bin/python" -m compileall -q . \
+              && "$RUNNER_TEMP/venv-${api%%/*}/bin/python" manage.py check)
+          done
+
+      - name: Build all Next.js applications
+        env:
+          NEXT_TELEMETRY_DISABLED: '1'
+        run: |
+          write_env() {
+            local dir="$1"
+            shift
+            printf '%s\n' "$@" > "$dir/.env.production.local"
+          }
+
+          write_env dollara/web \
+            "NEXT_PUBLIC_API_URL=$API_URL" \
+            "NEXT_PUBLIC_GRAPHQL_URL=$API_URL/graphql" \
+            "NEXT_PUBLIC_WS_URL=$WS_URL"
+          write_env dollara/admin \
+            "NEXT_PUBLIC_API_URL=$API_URL" \
+            "NEXT_PUBLIC_WEB_URL=$SITE_URL"
+          write_env dollara/affiliate \
+            "NEXT_PUBLIC_API_URL=$API_URL" \
+            "NEXT_PUBLIC_WEB_URL=$SITE_URL"
+          write_env dollara/agent "NEXT_PUBLIC_API_URL=$API_URL"
+          write_env super_admin/web "NEXT_PUBLIC_API_URL=$SUPERADMIN_API_URL"
+
+          for app in dollara/web dollara/admin dollara/affiliate dollara/agent super_admin/web; do
+            echo "==> Building $app"
+            (cd "$app" && npm ci --no-audit --no-fund && npm run build)
+          done
+
+      - name: Package release
+        run: |
+          tar -czf "$RUNNER_TEMP/release.tgz" \
+            --exclude='./.git' \
+            --exclude='./.github/workflows' \
+            --exclude='node_modules' \
+            --exclude='*.pem' \
+            --exclude='./dollara/api/.env' \
+            --exclude='./dollara/api/.venv' \
+            --exclude='./dollara/api/venv' \
+            --exclude='./dollara/api/logs' \
+            --exclude='./dollara/api/media' \
+            --exclude='./super_admin/api/.env' \
+            --exclude='./super_admin/api/.venv' \
+            --exclude='./super_admin/api/venv' \
+            --exclude='./super_admin/api/media' \
+            --exclude='./dollara/web/.next/cache' \
+            --exclude='./dollara/admin/.next/cache' \
+            --exclude='./dollara/affiliate/.next/cache' \
+            --exclude='./dollara/agent/.next/cache' \
+            --exclude='./super_admin/web/.next/cache' \
+            .
+          ls -lh "$RUNNER_TEMP/release.tgz"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: ${{ runner.temp }}/release.tgz
+          retention-days: 7
+
+  deploy:
+    name: Deploy to AWS
+    needs: build
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    environment: production
+    env:
+      EC2_HOST: ${{ secrets.EC2_HOST }}
+      EC2_USER: ${{ secrets.EC2_USER }}
+      SSH_PORT: ${{ vars.SSH_PORT || '22' }}
+    steps:
+      - name: Check deployment secrets
+        env:
+          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+        run: |
+          missing=0
+          for name in EC2_HOST EC2_USER EC2_SSH_KEY; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Missing repository secret $name"
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: ${{ runner.temp }}
+
+      - name: Unpack release
+        run: |
+          mkdir -p "$RUNNER_TEMP/release"
+          tar -xzf "$RUNNER_TEMP/release.tgz" -C "$RUNNER_TEMP/release"
+
+      - name: Resolve production URLs
+        run: bash "$RUNNER_TEMP/release/.github/deploy/ci-resolve-urls.sh" | tee -a "$GITHUB_ENV"
+
+      - name: Configure SSH
+        env:
+          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$EC2_SSH_KEY" | tr -d '\r' > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          for attempt in 1 2 3 4 5; do
+            if ssh-keyscan -T 10 -p "$SSH_PORT" -H "$EC2_HOST" >> ~/.ssh/known_hosts 2>/dev/null; then
+              break
+            fi
+            [ "$attempt" = 5 ] && { echo "::error::SSH port $SSH_PORT on $EC2_HOST is unreachable"; exit 1; }
+            sleep 5
+          done
+          cat > ~/.ssh/config <<EOF
+          Host server
+            HostName $EC2_HOST
+            User $EC2_USER
+            Port $SSH_PORT
+            IdentityFile ~/.ssh/deploy_key
+            IdentitiesOnly yes
+            ServerAliveInterval 30
+            ConnectTimeout 20
+          EOF
+          ssh server 'printf "connected: user=%s host=%s\n" "$(id -un)" "$(hostname)"'
+
+      - name: Install server software and create the application directory
+        env:
+          API_ENV: ${{ secrets.API_ENV }}
+          SUPERADMIN_API_ENV: ${{ secrets.SUPERADMIN_API_ENV }}
+        run: |
+          env_value() {
+            printf '%s\n' "$1" | tr -d '\r' | sed -n "s/^[[:space:]]*$2[[:space:]]*=[[:space:]]*//p" | tail -n1 | tr -d "\"' "
+          }
+          # super_admin/api reads MASTER_MYSQL_HOST and falls back to MYSQL_HOST.
+          superadmin_db_host="$(env_value "$SUPERADMIN_API_ENV" MASTER_MYSQL_HOST)"
+          [ -n "$superadmin_db_host" ] || superadmin_db_host="$(env_value "$SUPERADMIN_API_ENV" MYSQL_HOST)"
+          local_db=0
+          for db_host in "$(env_value "$API_ENV" MYSQL_HOST)" "$superadmin_db_host"; do
+            case "$db_host" in
+              ""|localhost|127.0.0.1) local_db=1 ;;
+            esac
+          done
+          scp "$RUNNER_TEMP/release/.github/deploy/server-setup.sh" server:/tmp/ranamatch-server-setup.sh
+          ssh server "sudo env APP_DIR='$APP_DIR' DEPLOY_USER='$EC2_USER' NODE_MAJOR='$NODE_MAJOR' ENABLE_TLS=1 LOCAL_DB='$local_db' MYSQL_REMOTE_ACCESS='$MYSQL_REMOTE_ACCESS' bash /tmp/ranamatch-server-setup.sh < /dev/null && rm -f /tmp/ranamatch-server-setup.sh"
+
+      - name: Upload release
+        run: |
+          rsync -az --delete --delay-updates \
+            --exclude='node_modules/' \
+            --exclude='/dollara/api/.env' \
+            --exclude='/dollara/api/.venv/' \
+            --exclude='/dollara/api/venv/' \
+            --exclude='/dollara/api/logs/' \
+            --exclude='/dollara/api/media/' \
+            --exclude='/super_admin/api/.env' \
+            --exclude='/super_admin/api/.venv/' \
+            --exclude='/super_admin/api/venv/' \
+            --exclude='/super_admin/api/media/' \
+            --exclude='/.deploy/' \
+            "$RUNNER_TEMP/release/" "server:$APP_DIR/"
+
+      - name: Write the API .env files from API_ENV and SUPERADMIN_API_ENV
+        env:
+          API_ENV: ${{ secrets.API_ENV }}
+          SUPERADMIN_API_ENV: ${{ secrets.SUPERADMIN_API_ENV }}
+        run: |
+          write_remote_env() {
+            local secret_name="$1" content="$2" target="$3"
+            if [ -z "$content" ]; then
+              echo "$secret_name is not set; preserving $target on the server or generating it on first deploy"
+              return 0
+            fi
+            printf '%s\n' "$content" | tr -d '\r' | \
+              ssh server "umask 077 && cat > '$APP_DIR/$target.tmp' && mv '$APP_DIR/$target.tmp' '$APP_DIR/$target'"
+          }
+          write_remote_env API_ENV "$API_ENV" dollara/api/.env
+          write_remote_env SUPERADMIN_API_ENV "$SUPERADMIN_API_ENV" super_admin/api/.env
+
+      - name: Configure databases, Nginx, PM2 and scheduled jobs
+        env:
+          DB_SEED_FILE: ${{ vars.DB_SEED_FILE || 'dollara/api/database/init.sql' }}
+          SUPERADMIN_DB_SEED_FILE: ${{ vars.SUPERADMIN_DB_SEED_FILE || 'super_admin/api/database/master.sql' }}
+        run: |
+          ssh server "APP_DIR='$APP_DIR' SITE_URL='$SITE_URL' API_URL='$API_URL' SUPERADMIN_API_URL='$SUPERADMIN_API_URL' DOMAIN='$DOMAIN' API_DOMAIN='$API_DOMAIN' ADMIN_DOMAIN='$ADMIN_DOMAIN' AFFILIATE_DOMAIN='$AFFILIATE_DOMAIN' AGENT_DOMAIN='$AGENT_DOMAIN' SUPERADMIN_DOMAIN='$SUPERADMIN_DOMAIN' SUPERADMIN_API_DOMAIN='$SUPERADMIN_API_DOMAIN' TLS_EMAIL='$TLS_EMAIL' DB_SEED_FILE='$DB_SEED_FILE' SUPERADMIN_DB_SEED_FILE='$SUPERADMIN_DB_SEED_FILE' MYSQL_REMOTE_ACCESS='$MYSQL_REMOTE_ACCESS' bash '$APP_DIR/.github/deploy/remote-deploy.sh'"
+
+      - name: Public smoke test
+        run: |
+          check() {
+            local url="$1"
+            for _ in $(seq 1 12); do
+              if curl -fsSL -o /dev/null --max-time 15 "$url"; then
+                echo "OK  $url"
+                return 0
+              fi
+              sleep 5
+            done
+            echo "::error::$url is not reachable"
+            return 1
+          }
+
+          failed=0
+          check "$API_URL/health" || failed=1
+          check "$SUPERADMIN_API_URL/health" || failed=1
+          for url in "$SITE_URL" "$ADMIN_URL" "$AFFILIATE_URL" "$AGENT_URL" "$SUPERADMIN_URL"; do
+            check "$url/" || failed=1
+          done
+          exit "$failed"
