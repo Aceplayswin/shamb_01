@@ -1,7 +1,7 @@
 'use client';
 
 // Theme5 Deposit — amount, then how to pay:
-//   • Paygate              — secure checkout popup
+//   • Casypay              — Paygate's secure checkout popup
 //   • Mottupay             — P2P·PAY's hosted UPI / bank-transfer page
 //   • Manual Payment       — pay into our account, then submit the UTR and a
 //                            screenshot for an admin to verify

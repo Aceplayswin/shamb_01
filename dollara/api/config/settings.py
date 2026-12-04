@@ -287,7 +287,7 @@ PAYGATE = {
     'PROVIDER': os.getenv('PAYGATE_PROVIDER', 'razorpay'),
     'HTTP_TIMEOUT': int(os.getenv('PAYGATE_HTTP_TIMEOUT', '30')),
     # Player-facing name/description on the deposit page's gateway picker.
-    'LABEL': os.getenv('PAYGATE_LABEL', 'Paygate'),
+    'LABEL': os.getenv('PAYGATE_LABEL', 'Casypay'),
     'DESCRIPTION': os.getenv('PAYGATE_DESCRIPTION', 'Pay in a secure checkout window'),
 }
 

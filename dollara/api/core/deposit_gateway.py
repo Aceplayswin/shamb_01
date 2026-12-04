@@ -58,7 +58,7 @@ def _gateway_catalog() -> dict:
     manual = getattr(settings, 'MANUAL_DEPOSIT', {}) or {}
     return {
         GATEWAY_CHANNEL: {
-            'name': pg.get('LABEL') or 'Paygate',
+            'name': pg.get('LABEL') or 'Casypay',
             'description': pg.get('DESCRIPTION') or 'Pay in a secure checkout window',
             'flow': 'widget',
             'icon': 'card',
