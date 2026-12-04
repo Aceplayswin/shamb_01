@@ -74,6 +74,51 @@ async function abandon(transactionId) {
   }
 }
 
+// The deposit a player left for on a hosted checkout page, so the page can
+// look it up when they come back without the gateway's return link (the
+// browser's Back button, or the page restored from the back/forward cache).
+const REDIRECT_KEY = 'deposit:redirectTx';
+const REDIRECT_MAX_AGE_MS = 30 * 60 * 1000;
+
+function rememberRedirect(transactionId) {
+  try {
+    window.sessionStorage.setItem(
+      REDIRECT_KEY,
+      JSON.stringify({ tx: String(transactionId), at: Date.now() }),
+    );
+  } catch {
+    // Storage unavailable: the page still resets when the player comes back.
+  }
+}
+
+function forgetRedirect() {
+  try {
+    window.sessionStorage.removeItem(REDIRECT_KEY);
+  } catch {
+    // Nothing stored.
+  }
+}
+
+function readRedirect() {
+  try {
+    const saved = JSON.parse(window.sessionStorage.getItem(REDIRECT_KEY) || 'null');
+    const tx = String(saved?.tx ?? '');
+    if (/^\d+$/.test(tx) && Date.now() - Number(saved.at) < REDIRECT_MAX_AGE_MS) return tx;
+  } catch {
+    // Unreadable entry: treat as none.
+  }
+  forgetRedirect();
+  return null;
+}
+
+// Back from the hosted page without finishing (Back button, closed the UPI
+// app, …). If they did pay, the gateway's webhook still settles the deposit.
+function notCompletedMessage(status) {
+  return status === 'failed'
+    ? 'Payment was not completed. You can try again.'
+    : 'Payment not completed. If you already paid, it will show in your wallet once the gateway confirms it. Otherwise, you can try again.';
+}
+
 // Only ever navigate to an http(s) URL the API handed back.
 function safeCheckoutUrl(raw) {
   try {
@@ -167,6 +212,8 @@ export function usePaygateDeposit() {
       setError(null);
       setReceipt(null);
       setPaying(true);
+      // A new checkout replaces any earlier one (the API cancels it).
+      forgetRedirect();
       let leaving = false;
       try {
         const checkoutData = await api('/api/v1/wallet/deposit/checkout', {
@@ -184,6 +231,7 @@ export function usePaygateDeposit() {
           if (!url) throw new Error('Gateway did not return a payment page.');
           leaving = true;
           setRedirecting(true);
+          rememberRedirect(checkoutData.transactionId);
           window.location.assign(url);
           return { redirecting: true, transactionId: checkoutData.transactionId };
         }
@@ -218,39 +266,77 @@ export function usePaygateDeposit() {
     [refreshSession],
   );
 
-  // Back from the gateway: /deposit?tx=<id>[&orderId=…&status=…]. The status
-  // in the URL is never trusted — the API asks the gateway / reads the webhook.
+  // Back from a hosted checkout page. Two ways in:
+  //   • /deposit?tx=<id>[&orderId=…&status=…]: the gateway sent them back;
+  //     poll until it settles. The status in the URL is never trusted — the
+  //     API asks the gateway / reads the webhook.
+  //   • No ?tx, but a checkout was left for: they came back on their own
+  //     (Back button), usually without paying. Check once; unless it is
+  //     already paid, reopen the form.
+  // A page restored from the back/forward cache still shows "Taking you to
+  // the payment page…", so `pageshow` clears that and runs the same check.
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
-    const params = new URLSearchParams(window.location.search);
-    const match = /^(\d+)/.exec(params.get('tx') || '');
-    if (!match) return undefined;
-    const tx = match[1];
     let cancelled = false;
-    setPaying(true);
-    setResuming(true);
-    pollStatus(tx)
-      .then((data) => {
-        if (cancelled) return;
-        setReceipt(data);
-        if (shouldRefreshSession(data.status)) refreshSession?.();
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setError(err instanceof Error ? err.message : 'Could not load payment status.');
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
+
+    const lookUp = (tx, fromGateway) => {
+      setPaying(true);
+      setRedirecting(false);
+      setResuming(true);
+      setError(null);
+      const status = fromGateway ? pollStatus(tx) : api(`/api/v1/wallet/deposit/order/${tx}`);
+      status
+        .then((data) => {
+          if (cancelled) return;
+          if (fromGateway || shouldRefreshSession(data.status)) {
+            setReceipt(data);
+            if (shouldRefreshSession(data.status)) refreshSession?.();
+          } else {
+            setError(notCompletedMessage(data.status));
+          }
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          if (fromGateway) {
+            setError(err instanceof Error ? err.message : 'Could not load payment status.');
+          } else {
+            setError(notCompletedMessage());
+          }
+        })
+        .finally(() => {
+          if (cancelled) return;
           setPaying(false);
           setResuming(false);
+          forgetRedirect();
           // Drop the return params (only once the status is in, so a dev
           // StrictMode re-run still sees them) so "New deposit" starts clean.
-          window.history.replaceState(window.history.state, '', window.location.pathname);
-        }
-      });
+          if (fromGateway) {
+            window.history.replaceState(window.history.state, '', window.location.pathname);
+          }
+        });
+    };
+
+    const params = new URLSearchParams(window.location.search);
+    const returned = /^(\d+)/.exec(params.get('tx') || '');
+    if (returned) {
+      lookUp(returned[1], true);
+    } else {
+      const left = readRedirect();
+      if (left) lookUp(left, false);
+    }
+
+    const onPageShow = (event) => {
+      if (!event.persisted) return;
+      setPaying(false);
+      setRedirecting(false);
+      const left = readRedirect();
+      if (left) lookUp(left, false);
+    };
+    window.addEventListener('pageshow', onPageShow);
+
     return () => {
       cancelled = true;
+      window.removeEventListener('pageshow', onPageShow);
     };
   }, [refreshSession]);
 
