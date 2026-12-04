@@ -291,13 +291,13 @@ PAYGATE = {
     'DESCRIPTION': os.getenv('PAYGATE_DESCRIPTION', 'Pay in a secure checkout window'),
 }
 
-# P2P·PAY — UPI / bank-transfer deposits through its hosted checkout page.
-# The server signs each order (secret never leaves this API), the player is
-# redirected to the returned checkoutUrl, and P2P·PAY reports the result to
-# /api/v1/wallet/deposit/p2ppay-webhook (set that URL in the P2P·PAY Client
+# P2P·PAY (Mottupay) — UPI / bank-transfer deposits through its hosted checkout
+# page. The server signs each order (secret never leaves this API), the player
+# is redirected to the returned checkoutUrl, and the gateway reports the result
+# to /api/v1/wallet/deposit/p2ppay-webhook (set that URL in the Mottupay Client
 # panel → API & Webhooks). Sandbox keys are pk_test_/sk_test_, live pk_live_/sk_live_.
 P2PPAY = {
-    'API_URL': os.getenv('P2PPAY_API_URL', 'https://pg.democheck.xyz/api/v1').rstrip('/'),
+    'API_URL': os.getenv('P2PPAY_API_URL', 'https://mottupay.com/api/v1').rstrip('/'),
     'PUBLIC_KEY': os.getenv('P2PPAY_PUBLIC_KEY', ''),
     'SECRET': os.getenv('P2PPAY_SECRET', ''),
     # clientRef = "<prefix>-<transaction id>". clientRef must be unique per
