@@ -58,7 +58,7 @@ def _gateway_catalog() -> dict:
     manual = getattr(settings, 'MANUAL_DEPOSIT', {}) or {}
     return {
         GATEWAY_CHANNEL: {
-            'name': pg.get('LABEL') or 'Instant Checkout',
+            'name': pg.get('LABEL') or 'Paygate',
             'description': pg.get('DESCRIPTION') or 'Pay in a secure checkout window',
             'flow': 'widget',
             'icon': 'card',
@@ -67,7 +67,7 @@ def _gateway_catalog() -> dict:
             ),
         },
         P2PPAY_CHANNEL: {
-            'name': p2p.get('LABEL') or 'UPI / Bank Transfer',
+            'name': p2p.get('LABEL') or 'Mottupay',
             'description': p2p.get('DESCRIPTION')
             or 'Pay from your UPI app or bank, then enter the UTR',
             'flow': 'redirect',

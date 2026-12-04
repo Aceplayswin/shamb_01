@@ -1,8 +1,8 @@
 'use client';
 
 // Deposit — amount, then choose how to pay:
-//   • Instant Checkout     — Paygate's secure checkout popup
-//   • UPI / Bank Transfer  — P2P·PAY's hosted payment page
+//   • Paygate              — secure checkout popup
+//   • Mottupay             — P2P·PAY's hosted UPI / bank-transfer page
 //   • Manual Payment       — pay into our account, then submit the UTR and a
 //                            screenshot for an admin to verify
 // Every option is always listed; one that is not set up yet (keys missing in

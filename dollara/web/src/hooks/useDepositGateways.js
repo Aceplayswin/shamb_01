@@ -3,8 +3,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '@/services/api';
 
-// Payment options on the deposit page: Instant Checkout (Paygate popup),
-// UPI / Bank Transfer (P2P·PAY hosted page) and Manual Payment (UTR +
+// Payment options on the deposit page: Paygate (checkout popup),
+// Mottupay (P2P·PAY hosted page) and Manual Payment (UTR +
 // screenshot, admin-verified). The API returns every option in the operator's
 // order with `available: false` for ones not set up yet — those are shown but
 // cannot be chosen. The first available option is selected by default.

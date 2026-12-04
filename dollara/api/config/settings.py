@@ -287,7 +287,7 @@ PAYGATE = {
     'PROVIDER': os.getenv('PAYGATE_PROVIDER', 'razorpay'),
     'HTTP_TIMEOUT': int(os.getenv('PAYGATE_HTTP_TIMEOUT', '30')),
     # Player-facing name/description on the deposit page's gateway picker.
-    'LABEL': os.getenv('PAYGATE_LABEL', 'Instant Checkout'),
+    'LABEL': os.getenv('PAYGATE_LABEL', 'Paygate'),
     'DESCRIPTION': os.getenv('PAYGATE_DESCRIPTION', 'Pay in a secure checkout window'),
 }
 
@@ -308,7 +308,7 @@ P2PPAY = {
     # to credit the wallet as soon as the gateway confirms.
     'AUTO_CREDIT': os.getenv('P2PPAY_AUTO_CREDIT', '').lower() in ('1', 'true', 'yes'),
     'HTTP_TIMEOUT': int(os.getenv('P2PPAY_HTTP_TIMEOUT', '30')),
-    'LABEL': os.getenv('P2PPAY_LABEL', 'UPI / Bank Transfer'),
+    'LABEL': os.getenv('P2PPAY_LABEL', 'Mottupay'),
     'DESCRIPTION': os.getenv(
         'P2PPAY_DESCRIPTION', 'Pay from your UPI app or bank, then enter the UTR'
     ),
