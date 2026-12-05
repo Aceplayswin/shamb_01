@@ -24,10 +24,15 @@ urlpatterns = [
     path('wallet/deposit/gateways', views.wallet_deposit_gateways),
     path('wallet/deposit/manual', views.wallet_deposit_manual),
     path('wallet/deposit/checkout', views.wallet_deposit_checkout),
-    path('wallet/deposit/p2ppay-webhook', views.wallet_deposit_p2ppay_webhook),
+    path('wallet/deposit/mottupay-webhook', views.wallet_deposit_mottupay_webhook),
     path('wallet/deposit/verify', views.wallet_deposit_verify),
     path('wallet/deposit/abandon', views.wallet_deposit_abandon),
-    path('wallet/deposit/paygate-callback', views.wallet_deposit_paygate_callback),
+    path('wallet/deposit/casypay-callback', views.wallet_deposit_casypay_callback),
+    # Pre-rename paths (P2P·PAY → Mottupay, Paygate → Casypay). The gateways'
+    # merchant panels may still post to them; remove once both panels use the
+    # new paths above.
+    path('wallet/deposit/p2ppay-webhook', views.wallet_deposit_mottupay_webhook),
+    path('wallet/deposit/paygate-callback', views.wallet_deposit_casypay_callback),
     path('wallet/deposit/order/<int:tx_id>', views.wallet_deposit_order),
     path('wallet/deposit/<int:tx_id>/confirm', views.wallet_deposit_confirm),
     path('wallet/withdraw', views.wallet_withdraw),

@@ -1,14 +1,14 @@
-"""Wallet deposit via P2P·PAY (create order → hosted checkout → webhook).
+"""Wallet deposit via Mottupay (create order → hosted checkout → webhook).
 
-1. ``start_checkout`` opens a PROCESSING deposit row, creates a P2P·PAY order
+1. ``start_checkout`` opens a PROCESSING deposit row, creates a Mottupay order
    with clientRef "<prefix>-<tx id>", and hands the browser the checkoutUrl.
-2. The player pays from their UPI app / bank on P2P·PAY's page and enters the
-   UTR; P2P·PAY confirms the money and sends them back to /deposit?tx=<id>.
+2. The player pays from their UPI app / bank on Mottupay's page and enters the
+   UTR; Mottupay confirms the money and sends them back to /deposit?tx=<id>.
 3. The signed webhook (or our own GET /orders refresh while the result view
    polls) settles the row, under a row lock, through the same state helpers as
-   the Paygate flow:
+   the Casypay flow:
      SUCCESS          → PENDING, awaiting admin approval (credited at once
-                        only when P2PPAY_AUTO_CREDIT is on)
+                        only when MOTTUPAY_AUTO_CREDIT is on)
      FAILED / EXPIRED → FAILED
 
 Only a signed webhook or our own GET /orders call changes money state — never
@@ -23,22 +23,22 @@ from decimal import Decimal, InvalidOperation
 
 from django.conf import settings
 
-from core import deposit_gateway, p2ppay, services
+from core import deposit_gateway, mottupay, services
 from core.deposit_gateway import _notes, _save_notes
 from core.models import Transaction, User, Wallet
-from core.p2ppay import P2PPayError
+from core.mottupay import MottupayError
 from tenants.state import tenant_atomic
 
-logger = logging.getLogger('p2ppay')
+logger = logging.getLogger('mottupay')
 
-GATEWAY_CODE = 'p2ppay'
+GATEWAY_CODE = 'mottupay'
 # Webhook notice ids remembered per deposit (repeats are normal; each id is
 # handled once).
 _MAX_REMEMBERED_EVENTS = 20
 
 
 def _cfg() -> dict:
-    return getattr(settings, 'P2PPAY', {}) or {}
+    return getattr(settings, 'MOTTUPAY', {}) or {}
 
 
 def client_ref_for(tx_id: int) -> str:
@@ -47,12 +47,12 @@ def client_ref_for(tx_id: int) -> str:
 
 
 def _return_url(tx_id: int) -> str:
-    # P2P·PAY appends orderId/clientRef/status; the deposit page only reads tx
+    # Mottupay appends orderId/clientRef/status; the deposit page only reads tx
     # and asks this API for the real status.
     return f'{settings.WEB_URL.rstrip("/")}/deposit?tx={tx_id}'
 
 
-def is_p2ppay_tx(tx: Transaction) -> bool:
+def is_mottupay_tx(tx: Transaction) -> bool:
     return _notes(tx).get('channel') == GATEWAY_CODE
 
 
@@ -83,23 +83,23 @@ def _belongs(tx: Transaction, data: dict) -> bool:
 def _create_or_recover(value: Decimal, client_ref: str, tx_id: int) -> dict:
     return_url = _return_url(tx_id)
     try:
-        return p2ppay.create_order(
+        return mottupay.create_order(
             amount=value,
             client_ref=client_ref,
             success_url=return_url,
             failure_url=return_url,
             note=f'Wallet deposit #{tx_id}',
         )
-    except P2PPayError as exc:
+    except MottupayError as exc:
         if not exc.ambiguous:
             raise
         # Timed out / 5xx: the order may exist anyway. Per the API guide, look
         # the clientRef up instead of creating a second order.
         try:
-            recovered = p2ppay.get_order(client_ref)
-        except P2PPayError:
+            recovered = mottupay.get_order(client_ref)
+        except MottupayError:
             raise exc
-        logger.info('p2ppay-recovered order for %s after %s', client_ref, exc.code)
+        logger.info('mottupay-recovered order for %s after %s', client_ref, exc.code)
         return recovered
 
 
@@ -119,8 +119,8 @@ def start_checkout(
 ) -> dict:
     services._require_player(user_id)
     value = deposit_gateway._parse_amount(amount)
-    if not p2ppay.is_configured():
-        raise P2PPayError(
+    if not mottupay.is_configured():
+        raise MottupayError(
             'This payment method is not configured.', status=503, code='NOT_CONFIGURED'
         )
     if deposit_gateway._manual_pending(user_id):
@@ -133,7 +133,7 @@ def start_checkout(
         Wallet.objects.select_for_update().get(user_id=user_id)
         if deposit_gateway._manual_pending(user_id):
             raise ValueError(services.PENDING_DEPOSIT_MESSAGE)
-        # Only one open checkout per player. A cancelled P2P·PAY order that is
+        # Only one open checkout per player. A cancelled Mottupay order that is
         # paid anyway is still picked up by the webhook (late success).
         deposit_gateway._cancel_inflight_gateway(user_id)
         tx = Transaction.objects.create(
@@ -153,30 +153,30 @@ def start_checkout(
 
     try:
         order = _create_or_recover(value, client_ref, tx.id)
-    except P2PPayError as exc:
+    except MottupayError as exc:
         _fail_start(tx, f'Gateway refused the order: {exc.code or exc}')
         raise
     except Exception as exc:
-        logger.exception('p2ppay-start failed for tx %s', tx.id)
+        logger.exception('mottupay-start failed for tx %s', tx.id)
         _fail_start(tx, 'Could not start the payment.')
-        raise P2PPayError(
+        raise MottupayError(
             'Could not start the payment. Please try again.', status=502
         ) from exc
 
     order_id = order.get('orderId')
     checkout_url = order.get('checkoutUrl') or (
-        p2ppay.checkout_url_for(order_id) if order_id else ''
+        mottupay.checkout_url_for(order_id) if order_id else ''
     )
     if not order_id or not checkout_url:
         _fail_start(tx, 'Gateway did not return a checkout page.')
-        raise P2PPayError('Gateway did not return a checkout page.', status=502)
+        raise MottupayError('Gateway did not return a checkout page.', status=502)
     if _amount_mismatch(order.get('amount'), value):
         logger.error(
-            'p2ppay-start amount mismatch tx=%s sent=%s got=%s',
+            'mottupay-start amount mismatch tx=%s sent=%s got=%s',
             tx.id, value, order.get('amount'),
         )
         _fail_start(tx, 'Gateway returned a different amount.')
-        raise P2PPayError('Payment gateway error. Please try again.', status=502)
+        raise MottupayError('Payment gateway error. Please try again.', status=502)
 
     tx.refresh_from_db()
     tx.provider_payment_id = str(order_id)[:120]
@@ -229,7 +229,7 @@ def _reverse_unapproved(tx: Transaction, reason: str) -> Transaction:
     tx.save(update_fields=['status', 'error_message', 'updated_at'])
     _save_notes(tx, {'paymentVerified': False})
     tx.refresh_from_db()
-    logger.warning('p2ppay-reversed tx=%s before approval: %s', tx.id, reason)
+    logger.warning('mottupay-reversed tx=%s before approval: %s', tx.id, reason)
     return tx
 
 
@@ -256,7 +256,7 @@ def _apply_order_state(
     if status == 'SUCCESS':
         if _amount_mismatch(data.get('amount'), tx.amount):
             logger.error(
-                'p2ppay-success amount mismatch tx=%s expected=%s got=%s - left for review',
+                'mottupay-success amount mismatch tx=%s expected=%s got=%s - left for review',
                 tx.id, tx.amount, data.get('amount'),
             )
             _save_notes(tx, {'amountMismatch': str(data.get('amount'))})
@@ -268,7 +268,7 @@ def _apply_order_state(
                 services.confirm_deposit(tx.id, utr or tx.reference_number)
             except Exception:
                 # Stays PENDING for an admin to approve by hand.
-                logger.exception('p2ppay-auto-credit failed for tx %s', tx.id)
+                logger.exception('mottupay-auto-credit failed for tx %s', tx.id)
             tx.refresh_from_db()
         return tx
 
@@ -283,7 +283,7 @@ def _apply_order_state(
         _save_notes(tx, {'gatewayReversal': reason or status})
         tx.refresh_from_db()
         logger.error(
-            'p2ppay-reversal AFTER credit tx=%s event=%s reason=%s - needs manual review',
+            'mottupay-reversal AFTER credit tx=%s event=%s reason=%s - needs manual review',
             tx.id, event, reason,
         )
         return tx
@@ -304,8 +304,8 @@ def refresh(tx: Transaction) -> Transaction:
     if not ref:
         return tx
     try:
-        data = p2ppay.get_order(ref)
-    except P2PPayError:
+        data = mottupay.get_order(ref)
+    except MottupayError:
         return tx
     if not isinstance(data, dict) or not _belongs(tx, data):
         return tx
@@ -334,14 +334,14 @@ def _find_tx(data: dict) -> Transaction | None:
 
 
 def handle_webhook(raw_body: bytes, timestamp: str, signature: str) -> int:
-    """Verify and apply one P2P·PAY notice. Returns the HTTP status to answer.
+    """Verify and apply one Mottupay notice. Returns the HTTP status to answer.
 
-    A 2xx tells P2P·PAY to stop retrying, so anything we cannot act on but
+    A 2xx tells Mottupay to stop retrying, so anything we cannot act on but
     that is genuinely theirs (unknown order, payout event, repeat) still gets
     200; only a bad signature (401) or malformed body (400) is refused.
     """
-    if not p2ppay.verify_webhook(raw_body, timestamp, signature):
-        logger.warning('p2ppay-webhook rejected: bad signature or stale timestamp')
+    if not mottupay.verify_webhook(raw_body, timestamp, signature):
+        logger.warning('mottupay-webhook rejected: bad signature or stale timestamp')
         return 401
     try:
         notice = json.loads(raw_body.decode('utf-8'))
@@ -354,7 +354,7 @@ def handle_webhook(raw_body: bytes, timestamp: str, signature: str) -> int:
     event_id = str(notice.get('id') or '')
     data = notice.get('data') if isinstance(notice.get('data'), dict) else {}
     logger.info(
-        'p2ppay-webhook id=%s event=%s order=%s ref=%s status=%s utr=%s',
+        'mottupay-webhook id=%s event=%s order=%s ref=%s status=%s utr=%s',
         event_id or '-', event, data.get('orderId') or '-', data.get('clientRef') or '-',
         data.get('status') or '-', data.get('utr') or '-',
     )
@@ -365,7 +365,7 @@ def handle_webhook(raw_body: bytes, timestamp: str, signature: str) -> int:
     tx = _find_tx(data)
     if tx is None:
         logger.warning(
-            'p2ppay-webhook no deposit for order=%s ref=%s',
+            'mottupay-webhook no deposit for order=%s ref=%s',
             data.get('orderId'), data.get('clientRef'),
         )
         return 200
@@ -378,7 +378,7 @@ def handle_webhook(raw_body: bytes, timestamp: str, signature: str) -> int:
             return 200
         if notes.get('mode') and data.get('mode') and notes['mode'] != data['mode']:
             logger.warning(
-                'p2ppay-webhook mode mismatch tx=%s expected=%s got=%s',
+                'mottupay-webhook mode mismatch tx=%s expected=%s got=%s',
                 tx.id, notes['mode'], data['mode'],
             )
             return 200

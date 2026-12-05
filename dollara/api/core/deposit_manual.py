@@ -84,7 +84,7 @@ def submit(
         user_id=user_id,
         type=Transaction.TxType.DEPOSIT,
         status=Transaction.Status.PROCESSING,
-        payment_method__in=(deposit_gateway.GATEWAY_CHANNEL, deposit_gateway.P2PPAY_CHANNEL),
+        payment_method__in=(deposit_gateway.CASYPAY_CHANNEL, deposit_gateway.MOTTUPAY_CHANNEL),
     ).update(status=Transaction.Status.CANCELLED, updated_at=timezone.now())
 
     # Refuses a second open request and a UTR that was already used.

@@ -1,13 +1,13 @@
 'use client';
 
-// Theme3 Deposit — amount, then Paygate checkout. Payment success queues for
+// Theme3 Deposit — amount, then Casypay checkout. Payment success queues for
 // admin approval; the wallet is credited only when an admin approves.
 
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/services/api';
 import { useAuthStore } from '@/store/auth';
-import { usePaygateDeposit } from '@/hooks/usePaygateDeposit';
+import { useDepositCheckout } from '@/hooks/useDepositCheckout';
 import { T3Card, t3Input, t3BtnPrimary, T3FormPage } from '../components/ui';
 
 const MIN_DEPOSIT = 100;
@@ -16,7 +16,7 @@ const QUICK_AMOUNTS = [500, 1000, 2500, 5000, 10000];
 export default function Theme3Deposit() {
   const router = useRouter();
   const { token, isHydrated, hydrate } = useAuthStore();
-  const { pay, paying, error: payError, receipt, reset } = usePaygateDeposit();
+  const { pay, paying, error: payError, receipt, reset } = useDepositCheckout();
   const [amount, setAmount] = useState('');
   const [hasPending, setHasPending] = useState(false);
   const numAmount = parseFloat(amount) || 0;

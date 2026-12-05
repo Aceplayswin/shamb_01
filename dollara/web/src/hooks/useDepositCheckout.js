@@ -2,9 +2,9 @@
 
 // Player deposit checkout for every payment gateway. The API answers the
 // checkout request with a `flow`:
-//   • 'widget'   (Paygate) — open Razorpay with the per-order payload, verify
+//   • 'widget'   (Casypay) — open Razorpay with the per-order payload, verify
 //                the result, then poll until the payment settles.
-//   • 'redirect' (P2P·PAY) — send the player to the gateway's hosted page;
+//   • 'redirect' (Mottupay) — send the player to the gateway's hosted page;
 //                they come back to /deposit?tx=<id> and we poll from there.
 // Wallet credit happens only after the gateway confirms (and, unless the
 // operator turned on auto-credit, an admin approves). Merchant keys stay on
@@ -190,7 +190,7 @@ function runRazorpay(Razorpay, { orderId, checkout, byteTransactionId, transacti
   });
 }
 
-export function usePaygateDeposit() {
+export function useDepositCheckout() {
   const refreshSession = useAuthStore((s) => s.refreshSession);
   const [paying, setPaying] = useState(false);
   // Leaving for a hosted checkout page (redirect flow).
@@ -221,7 +221,7 @@ export function usePaygateDeposit() {
           body: JSON.stringify({
             amount: Number(amount),
             ...(gateway ? { gateway } : {}),
-            paymentMethod: paymentMethod || gateway || 'paygate',
+            paymentMethod: paymentMethod || gateway || 'casypay',
             ...affiliateAttribution(),
           }),
         });
@@ -343,4 +343,4 @@ export function usePaygateDeposit() {
   return { pay, paying, redirecting, resuming, error, receipt, reset };
 }
 
-export default usePaygateDeposit;
+export default useDepositCheckout;

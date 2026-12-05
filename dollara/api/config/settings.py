@@ -277,40 +277,40 @@ GAME_PENDING_STAKE_MAX_HOURS = os.getenv('GAME_PENDING_STAKE_MAX_HOURS', '72')
 API_URL = os.getenv('API_URL', '').rstrip('/') or f'http://localhost:{API_PORT}'
 WEB_URL = os.getenv('WEB_URL', '').rstrip('/') or 'http://localhost:3000'
 
-# Paygate (Ultraconic PG) — merchant-key signed orders for player deposits.
+# Casypay (Ultraconic PG) — merchant-key signed orders for player deposits.
 # The secret never leaves this API; the web app only receives the per-order
 # Razorpay checkout payload.
-PAYGATE = {
-    'API_URL': os.getenv('PAYGATE_API_URL', 'http://localhost:3000').rstrip('/'),
-    'KEY_ID': os.getenv('PAYGATE_KEY_ID', ''),
-    'KEY_SECRET': os.getenv('PAYGATE_KEY_SECRET', ''),
-    'PROVIDER': os.getenv('PAYGATE_PROVIDER', 'razorpay'),
-    'HTTP_TIMEOUT': int(os.getenv('PAYGATE_HTTP_TIMEOUT', '30')),
+CASYPAY = {
+    'API_URL': os.getenv('CASYPAY_API_URL', 'http://localhost:3000').rstrip('/'),
+    'KEY_ID': os.getenv('CASYPAY_KEY_ID', ''),
+    'KEY_SECRET': os.getenv('CASYPAY_KEY_SECRET', ''),
+    'PROVIDER': os.getenv('CASYPAY_PROVIDER', 'razorpay'),
+    'HTTP_TIMEOUT': int(os.getenv('CASYPAY_HTTP_TIMEOUT', '30')),
     # Player-facing name/description on the deposit page's gateway picker.
-    'LABEL': os.getenv('PAYGATE_LABEL', 'Casypay'),
-    'DESCRIPTION': os.getenv('PAYGATE_DESCRIPTION', 'Pay in a secure checkout window'),
+    'LABEL': os.getenv('CASYPAY_LABEL', 'Casypay'),
+    'DESCRIPTION': os.getenv('CASYPAY_DESCRIPTION', 'Pay in a secure checkout window'),
 }
 
-# P2P·PAY (Mottupay) — UPI / bank-transfer deposits through its hosted checkout
+# Mottupay — UPI / bank-transfer deposits through its hosted checkout
 # page. The server signs each order (secret never leaves this API), the player
 # is redirected to the returned checkoutUrl, and the gateway reports the result
-# to /api/v1/wallet/deposit/p2ppay-webhook (set that URL in the Mottupay Client
+# to /api/v1/wallet/deposit/mottupay-webhook (set that URL in the Mottupay Client
 # panel → API & Webhooks). Sandbox keys are pk_test_/sk_test_, live pk_live_/sk_live_.
-P2PPAY = {
-    'API_URL': os.getenv('P2PPAY_API_URL', 'https://mottupay.com/api/v1').rstrip('/'),
-    'PUBLIC_KEY': os.getenv('P2PPAY_PUBLIC_KEY', ''),
-    'SECRET': os.getenv('P2PPAY_SECRET', ''),
+MOTTUPAY = {
+    'API_URL': os.getenv('MOTTUPAY_API_URL', 'https://mottupay.com/api/v1').rstrip('/'),
+    'PUBLIC_KEY': os.getenv('MOTTUPAY_PUBLIC_KEY', ''),
+    'SECRET': os.getenv('MOTTUPAY_SECRET', ''),
     # clientRef = "<prefix>-<transaction id>". clientRef must be unique per
-    # P2P·PAY account, so products sharing one account need distinct prefixes.
-    'REF_PREFIX': os.getenv('P2PPAY_REF_PREFIX', 'P2P'),
-    # P2P·PAY SUCCESS means the money was received and confirmed. By default the
+    # Mottupay account, so products sharing one account need distinct prefixes.
+    'REF_PREFIX': os.getenv('MOTTUPAY_REF_PREFIX', 'P2P'),
+    # Mottupay SUCCESS means the money was received and confirmed. By default the
     # deposit still waits for admin approval like every other deposit; set true
     # to credit the wallet as soon as the gateway confirms.
-    'AUTO_CREDIT': os.getenv('P2PPAY_AUTO_CREDIT', '').lower() in ('1', 'true', 'yes'),
-    'HTTP_TIMEOUT': int(os.getenv('P2PPAY_HTTP_TIMEOUT', '30')),
-    'LABEL': os.getenv('P2PPAY_LABEL', 'Mottupay'),
+    'AUTO_CREDIT': os.getenv('MOTTUPAY_AUTO_CREDIT', '').lower() in ('1', 'true', 'yes'),
+    'HTTP_TIMEOUT': int(os.getenv('MOTTUPAY_HTTP_TIMEOUT', '30')),
+    'LABEL': os.getenv('MOTTUPAY_LABEL', 'Mottupay'),
     'DESCRIPTION': os.getenv(
-        'P2PPAY_DESCRIPTION', 'Pay from your UPI app or bank, then enter the UTR'
+        'MOTTUPAY_DESCRIPTION', 'Pay from your UPI app or bank, then enter the UTR'
     ),
 }
 
@@ -329,7 +329,7 @@ MANUAL_DEPOSIT = {
 # active manual payment method) is shown as unavailable and cannot be used.
 DEPOSIT_GATEWAYS = [
     code.strip().lower()
-    for code in os.getenv('DEPOSIT_GATEWAYS', 'paygate,p2ppay,manual').split(',')
+    for code in os.getenv('DEPOSIT_GATEWAYS', 'casypay,mottupay,manual').split(',')
     if code.strip()
 ]
 # The partner portal. Needed server-side because sub-affiliate invite links are

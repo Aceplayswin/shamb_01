@@ -403,7 +403,8 @@ log "Applying idempotent schema updates"
 for command in \
   ensure_payment_method_columns \
   ensure_bonus_claim_columns \
-  ensure_affiliate_qualification_columns; do
+  ensure_affiliate_qualification_columns \
+  rename_deposit_gateway_codes; do
   (cd "$PRODUCT_API" && .venv/bin/python manage.py "$command")
 done
 (cd "$SUPERADMIN_API" && .venv/bin/python manage.py check)

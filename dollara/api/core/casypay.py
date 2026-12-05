@@ -1,4 +1,4 @@
-"""Signed HTTP client for the Paygate public payment API.
+"""Signed HTTP client for the Casypay public payment API.
 
 Merchant identity is the API key pair: every mutating request is HMAC-SHA256
 signed so the platform can route the order to that merchant's Razorpay account.
@@ -18,14 +18,14 @@ import requests
 from django.conf import settings
 
 
-class PaygateError(Exception):
+class CasypayError(Exception):
     def __init__(self, message: str, status: int = 502):
         super().__init__(message)
         self.status = status
 
 
 def _cfg() -> dict:
-    return getattr(settings, 'PAYGATE', {}) or {}
+    return getattr(settings, 'CASYPAY', {}) or {}
 
 
 def api_url() -> str:
@@ -40,8 +40,8 @@ def _keys() -> tuple[str, str]:
     key_id = str(_cfg().get('KEY_ID') or '').strip()
     secret = str(_cfg().get('KEY_SECRET') or '').strip()
     if not key_id or not secret:
-        raise PaygateError(
-            'Payment gateway is not configured. Set PAYGATE_KEY_ID and PAYGATE_KEY_SECRET.',
+        raise CasypayError(
+            'Payment gateway is not configured. Set CASYPAY_KEY_ID and CASYPAY_KEY_SECRET.',
             status=503,
         )
     return key_id, secret
@@ -75,7 +75,7 @@ def _unwrap(resp: requests.Response) -> dict:
             or resp.reason
             or 'Payment gateway request failed.'
         )
-        raise PaygateError(str(message), status=resp.status_code or 502)
+        raise CasypayError(str(message), status=resp.status_code or 502)
     data = payload.get('data') if isinstance(payload, dict) else None
     return data if isinstance(data, dict) else (payload if isinstance(payload, dict) else {})
 
@@ -93,7 +93,7 @@ def _request(method: str, path: str, raw_body: str | None = None, signed: bool =
             timeout=timeout,
         )
     except requests.RequestException as exc:
-        raise PaygateError(f'Could not reach the payment gateway: {exc}', status=502) from exc
+        raise CasypayError(f'Could not reach the payment gateway: {exc}', status=502) from exc
     return _unwrap(resp)
 
 

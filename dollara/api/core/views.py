@@ -19,14 +19,14 @@ from core import (
     bonus_services,
     deposit_gateway,
     deposit_manual,
-    deposit_p2ppay,
+    deposit_mottupay,
     game_admin_services,
     game_logging,
     game_services,
     services,
 )
-from core.p2ppay import P2PPayError
-from core.paygate import PaygateError
+from core.mottupay import MottupayError
+from core.casypay import CasypayError
 from core.ai import chat_respond, fraud_score, welcome_call
 from core.game_services import GameError
 from core.geo import detect_geo_from_ip
@@ -512,7 +512,7 @@ def wallet_deposit_manual(request):
 def wallet_deposit_checkout(request):
     """Start a gateway deposit with the gateway the player picked.
 
-    Paygate answers flow='widget' with the Razorpay checkout payload; P2P·PAY
+    Casypay answers flow='widget' with the Razorpay checkout payload; Mottupay
     answers flow='redirect' with the hosted checkoutUrl.
     """
     try:
@@ -524,8 +524,8 @@ def wallet_deposit_checkout(request):
             affiliate_click_id=body.get('affiliateClickId'),
             client_ip=get_client_ip(request),
         )
-        if gateway == deposit_p2ppay.GATEWAY_CODE:
-            result = deposit_p2ppay.start_checkout(
+        if gateway == deposit_mottupay.GATEWAY_CODE:
+            result = deposit_mottupay.start_checkout(
                 request.auth.sub, body.get('amount'), **common
             )
         else:
@@ -536,7 +536,7 @@ def wallet_deposit_checkout(request):
                 **common,
             )
         return JsonResponse(result, status=201)
-    except (PaygateError, P2PPayError) as e:
+    except (CasypayError, MottupayError) as e:
         return JsonResponse({'error': str(e)}, status=e.status)
     except Transaction.DoesNotExist:
         return _error_response(ValueError('Deposit not found'), 404)
@@ -550,7 +550,7 @@ def wallet_deposit_checkout(request):
 @require_auth(['user'])
 @require_http_methods(['POST'])
 def wallet_deposit_verify(request):
-    """Forward the Razorpay checkout result to Paygate; queue for admin on success."""
+    """Forward the Razorpay checkout result to Casypay; queue for admin on success."""
     try:
         body = _json_body(request)
         result = deposit_gateway.verify_checkout(
@@ -562,7 +562,7 @@ def wallet_deposit_verify(request):
             razorpay_signature=body.get('razorpay_signature'),
         )
         return JsonResponse(result)
-    except PaygateError as e:
+    except CasypayError as e:
         return JsonResponse({'error': str(e)}, status=e.status)
     except Transaction.DoesNotExist:
         return _error_response(ValueError('Deposit not found'), 404)
@@ -595,10 +595,10 @@ def wallet_deposit_abandon(request):
 @require_auth(['user'])
 @require_http_methods(['GET'])
 def wallet_deposit_order(request, tx_id):
-    """Status lookup used by the deposit result view; polls Paygate if needed."""
+    """Status lookup used by the deposit result view; polls Casypay if needed."""
     try:
         return JsonResponse(deposit_gateway.get_checkout_status(request.auth.sub, tx_id))
-    except PaygateError as e:
+    except CasypayError as e:
         return JsonResponse({'error': str(e)}, status=e.status)
     except Transaction.DoesNotExist:
         return _error_response(ValueError('Deposit not found'), 404)
@@ -608,8 +608,8 @@ def wallet_deposit_order(request, tx_id):
 
 @csrf_exempt
 @require_http_methods(['GET', 'POST'])
-def wallet_deposit_paygate_callback(request):
-    """Server-to-server Paygate callback (urlencoded or JSON). Always 200."""
+def wallet_deposit_casypay_callback(request):
+    """Server-to-server Casypay callback (urlencoded or JSON). Always 200."""
     payload = {}
     if request.method == 'POST':
         content_type = request.content_type or ''
@@ -632,21 +632,21 @@ def wallet_deposit_paygate_callback(request):
 
 @csrf_exempt
 @require_http_methods(['POST'])
-def wallet_deposit_p2ppay_webhook(request):
-    """P2P·PAY server-to-server notice (order.success / failed / expired / updated).
+def wallet_deposit_mottupay_webhook(request):
+    """Mottupay server-to-server notice (order.success / failed / expired / updated).
 
     Authenticated by x-p2p-signature over the raw body, not JWT. Set this URL
-    in the P2P·PAY Client panel → API & Webhooks. A non-2xx makes P2P·PAY
+    in the Mottupay Client panel → API & Webhooks. A non-2xx makes Mottupay
     retry (1, 5, 15, 60 min, 6 h), so only real failures answer 5xx.
     """
     try:
-        status = deposit_p2ppay.handle_webhook(
+        status = deposit_mottupay.handle_webhook(
             request.body,
             request.headers.get('x-p2p-timestamp', ''),
             request.headers.get('x-p2p-signature', ''),
         )
     except Exception:
-        logger.exception('p2ppay-webhook handling failed')
+        logger.exception('mottupay-webhook handling failed')
         status = 500
     return HttpResponse(status=status)
 

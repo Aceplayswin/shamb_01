@@ -1,8 +1,8 @@
 'use client';
 
 // Deposit — amount, then choose how to pay:
-//   • Paygate              — secure checkout popup
-//   • Mottupay             — P2P·PAY's hosted UPI / bank-transfer page
+//   • Casypay              — secure checkout popup
+//   • Mottupay             — hosted UPI / bank-transfer page
 //   • Manual Payment       — pay into our account, then submit the UTR and a
 //                            screenshot for an admin to verify
 // Every option is always listed; one that is not set up yet (keys missing in
@@ -25,7 +25,7 @@ import {
 } from 'lucide-react';
 import { api } from '@/services/api';
 import { useAuthStore } from '@/store/auth';
-import { usePaygateDeposit } from '@/hooks/usePaygateDeposit';
+import { useDepositCheckout } from '@/hooks/useDepositCheckout';
 import { useDepositGateways } from '@/hooks/useDepositGateways';
 import { useManualDeposit } from '@/hooks/useManualDeposit';
 import { ReceivingDetails } from '@/components/payments/ReceivingDetails';
@@ -65,7 +65,7 @@ export default function Theme1Deposit() {
     error: payError,
     receipt: payReceipt,
     reset: resetPay,
-  } = usePaygateDeposit();
+  } = useDepositCheckout();
   const {
     gateways,
     selected: gateway,

@@ -1,4 +1,4 @@
-"""Signed HTTP client for the P2P·PAY merchant API (UPI / bank deposits).
+"""Signed HTTP client for the Mottupay merchant API (UPI / bank deposits).
 
 Every request carries X-Api-Key (public key), X-Timestamp (unix seconds) and
 X-Signature = hex HMAC-SHA256 of "<timestamp>.<raw body>" with the secret. The
@@ -21,7 +21,7 @@ from urllib.parse import quote, urlsplit
 import requests
 from django.conf import settings
 
-logger = logging.getLogger('p2ppay')
+logger = logging.getLogger('mottupay')
 
 # Webhook / request timestamps further than this from our clock are refused.
 SIGNATURE_TOLERANCE_SECONDS = 300
@@ -36,8 +36,8 @@ _ACCOUNT_ERRORS = {
 }
 
 
-class P2PPayError(Exception):
-    """A P2P·PAY call failed.
+class MottupayError(Exception):
+    """A Mottupay call failed.
 
     ``status`` is the HTTP status to answer the player with, ``code`` the
     gateway's error code, and ``ambiguous`` is True when we cannot tell whether
@@ -59,7 +59,7 @@ class P2PPayError(Exception):
 
 
 def _cfg() -> dict:
-    return getattr(settings, 'P2PPAY', {}) or {}
+    return getattr(settings, 'MOTTUPAY', {}) or {}
 
 
 def api_url() -> str:
@@ -80,7 +80,7 @@ def _keys() -> tuple[str, str]:
     key = str(cfg.get('PUBLIC_KEY') or '').strip()
     secret = str(cfg.get('SECRET') or '').strip()
     if not key or not secret or not api_url():
-        raise P2PPayError(
+        raise MottupayError(
             'This payment method is not configured.',
             status=503,
             code='NOT_CONFIGURED',
@@ -156,7 +156,7 @@ def _raise_for(resp: requests.Response, payload) -> None:
     code = str(error.get('code') or f'HTTP_{resp.status_code}')
     message = str(error.get('message') or resp.reason or 'Payment gateway request failed.')
     logger.warning(
-        'p2ppay-error status=%s code=%s message=%s ref=%s',
+        'mottupay-error status=%s code=%s message=%s ref=%s',
         resp.status_code, code, message, error.get('ref') or '-',
     )
     ambiguous = resp.status_code >= 500
@@ -168,7 +168,7 @@ def _raise_for(resp: requests.Response, payload) -> None:
         status = 400 if resp.status_code == 422 else resp.status_code
     else:
         status = 502
-    raise P2PPayError(
+    raise MottupayError(
         _player_message(code, error, message),
         status=status,
         code=code,
@@ -197,8 +197,8 @@ def _request(method: str, path: str, body: dict | None = None) -> dict:
             timeout=timeout,
         )
     except requests.RequestException as exc:
-        logger.warning('p2ppay-unreachable %s %s: %s', method, path, exc)
-        raise P2PPayError(
+        logger.warning('mottupay-unreachable %s %s: %s', method, path, exc)
+        raise MottupayError(
             'Could not reach the payment gateway. Please try again.',
             status=502,
             code='UNREACHABLE',
@@ -241,7 +241,7 @@ def verify_webhook(raw_body: bytes, timestamp: str, signature: str) -> bool:
     """Check x-p2p-signature over the raw body, and the timestamp's freshness."""
     try:
         _, secret = _keys()
-    except P2PPayError:
+    except MottupayError:
         return False
     if not timestamp or not signature:
         return False

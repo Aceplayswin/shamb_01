@@ -1,13 +1,13 @@
 'use client';
 
-// Deposit checkout surface. The Paygate order + Razorpay widget live in
-// `usePaygateDeposit`; this component is the pay button + status copy that
+// Deposit checkout surface. The Casypay order + Razorpay widget live in
+// `useDepositCheckout`; this component is the pay button + status copy that
 // theme pages drop in. The browser never sees merchant API keys.
 // Payment success queues the deposit for admin approval — wallet credit is
 // not immediate.
 
 import { Loader2, Lock } from 'lucide-react';
-import { usePaygateDeposit } from '@/hooks/usePaygateDeposit';
+import { useDepositCheckout } from '@/hooks/useDepositCheckout';
 
 function receiptCopy(receipt) {
   const amount = `₹${Number(receipt.amount).toLocaleString('en-IN')}`;
@@ -47,7 +47,7 @@ export function PaymentGateway({
   receiptTitleClassName,
   receiptBodyClassName,
 }) {
-  const { pay, paying, error, receipt } = usePaygateDeposit();
+  const { pay, paying, error, receipt } = useDepositCheckout();
   const validAmount = Number(amount) > 0;
 
   const onPay = async () => {

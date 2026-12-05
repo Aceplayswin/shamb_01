@@ -1,7 +1,7 @@
-"""Wallet deposit via Paygate (create order → hosted checkout → verify).
+"""Wallet deposit via Casypay (create order → hosted checkout → verify).
 
 Mirrors the merchant checkout structure: the API signs the order, fetches the
-per-order Razorpay payload, and on Paygate success queues the deposit for
+per-order Razorpay payload, and on Casypay success queues the deposit for
 admin approval. The wallet is credited only when an admin confirms — same as
 manual deposits (verify, status poll, or merchant callback never credit).
 """
@@ -16,23 +16,23 @@ from decimal import Decimal, InvalidOperation
 from django.conf import settings
 from django.utils import timezone
 
-from core import paygate, services
+from core import casypay, services
 from core.models import Transaction, User, Wallet
-from core.paygate import PaygateError
+from core.casypay import CasypayError
 from tenants.state import tenant_atomic
 
-logger = logging.getLogger('paygate')
+logger = logging.getLogger('casypay')
 
 MIN_GATEWAY_DEPOSIT = Decimal('100')
-GATEWAY_CHANNEL = 'paygate'
-P2PPAY_CHANNEL = 'p2ppay'
+CASYPAY_CHANNEL = 'casypay'
+MOTTUPAY_CHANNEL = 'mottupay'
 MANUAL_CHANNEL = 'manual'
 
 
 # --- Payment option registry ----------------------------------------------
 # What the deposit page's picker offers. `flow` tells the web app what to do:
-#   'widget'   = open the Razorpay popup with the returned payload (Paygate)
-#   'redirect' = send the player to the returned checkoutUrl (P2P·PAY)
+#   'widget'   = open the Razorpay popup with the returned payload (Casypay)
+#   'redirect' = send the player to the returned checkoutUrl (Mottupay)
 #   'manual'   = show our receiving account, collect UTR + screenshot, and
 #                queue the deposit for an admin to verify
 # Every option listed in DEPOSIT_GATEWAYS is returned; `available` is False
@@ -51,13 +51,13 @@ def _manual_methods_exist() -> bool:
 
 
 def _gateway_catalog() -> dict:
-    from core import p2ppay
+    from core import mottupay
 
-    pg = getattr(settings, 'PAYGATE', {}) or {}
-    p2p = getattr(settings, 'P2PPAY', {}) or {}
+    pg = getattr(settings, 'CASYPAY', {}) or {}
+    p2p = getattr(settings, 'MOTTUPAY', {}) or {}
     manual = getattr(settings, 'MANUAL_DEPOSIT', {}) or {}
     return {
-        GATEWAY_CHANNEL: {
+        CASYPAY_CHANNEL: {
             'name': pg.get('LABEL') or 'Casypay',
             'description': pg.get('DESCRIPTION') or 'Pay in a secure checkout window',
             'flow': 'widget',
@@ -66,13 +66,13 @@ def _gateway_catalog() -> dict:
                 str(pg.get('KEY_ID') or '').strip() and str(pg.get('KEY_SECRET') or '').strip()
             ),
         },
-        P2PPAY_CHANNEL: {
+        MOTTUPAY_CHANNEL: {
             'name': p2p.get('LABEL') or 'Mottupay',
             'description': p2p.get('DESCRIPTION')
             or 'Pay from your UPI app or bank, then enter the UTR',
             'flow': 'redirect',
             'icon': 'upi',
-            'available': p2ppay.is_configured,
+            'available': mottupay.is_configured,
         },
         MANUAL_CHANNEL: {
             'name': manual.get('LABEL') or 'Manual Payment',
@@ -92,7 +92,7 @@ def available_gateways() -> list[dict]:
     """
     catalog = _gateway_catalog()
     out = []
-    for code in getattr(settings, 'DEPOSIT_GATEWAYS', [GATEWAY_CHANNEL]):
+    for code in getattr(settings, 'DEPOSIT_GATEWAYS', [CASYPAY_CHANNEL]):
         entry = catalog.get(code)
         if not entry or any(g['code'] == code for g in out):
             continue
@@ -121,7 +121,7 @@ def resolve_gateway(code: str | None) -> str:
     ]
     if not code:
         if not usable:
-            raise PaygateError('No online payment method is available right now.', status=503)
+            raise CasypayError('No online payment method is available right now.', status=503)
         return usable[0]
     wanted = str(code).strip().lower()
     if wanted == MANUAL_CHANNEL:
@@ -245,13 +245,13 @@ def start_checkout(
             amount=value,
             currency='INR',
             status=Transaction.Status.PROCESSING,
-            payment_method=(payment_method or GATEWAY_CHANNEL)[:50],
+            payment_method=(payment_method or CASYPAY_CHANNEL)[:50],
         )
 
     order_id = f'DEP-{tx.id}'
     redirect_url = f'{settings.WEB_URL.rstrip("/")}/deposit?tx={tx.id}'
     try:
-        created = paygate.initiate_payment(
+        created = casypay.initiate_payment(
             customer_name=name,
             customer_phone=phone,
             amount=value,
@@ -261,9 +261,9 @@ def start_checkout(
         )
         payment_url = created.get('paymentUrl') or ''
         if not payment_url:
-            raise PaygateError('Gateway did not return a payment URL.', status=502)
-        hosted = paygate.fetch_checkout(payment_url)
-    except PaygateError:
+            raise CasypayError('Gateway did not return a payment URL.', status=502)
+        hosted = casypay.fetch_checkout(payment_url)
+    except CasypayError:
         tx.status = Transaction.Status.FAILED
         tx.error_message = 'Gateway did not accept the deposit order.'[:500]
         tx.save(update_fields=['status', 'error_message', 'updated_at'])
@@ -272,7 +272,7 @@ def start_checkout(
         tx.status = Transaction.Status.FAILED
         tx.error_message = str(exc)[:500]
         tx.save(update_fields=['status', 'error_message', 'updated_at'])
-        raise PaygateError(str(exc) or 'Failed to initiate payment.', status=502) from exc
+        raise CasypayError(str(exc) or 'Failed to initiate payment.', status=502) from exc
 
     checkout = hosted.get('checkout') if isinstance(hosted, dict) else None
     if not isinstance(checkout, dict):
@@ -284,7 +284,7 @@ def start_checkout(
     tx.provider_payment_id = str(byte_id) if byte_id else None
     tx.notes = json.dumps(
         {
-            'channel': GATEWAY_CHANNEL,
+            'channel': CASYPAY_CHANNEL,
             'merchantOrderId': merchant_order_id,
             'byteTransactionId': byte_id,
             'razorpayOrderId': (checkout or {}).get('order_id'),
@@ -316,11 +316,11 @@ def start_checkout(
             logger.exception('ensure_deposit_attribution failed for user %s', user_id)
 
     if not checkout.get('key') or not checkout.get('order_id'):
-        raise PaygateError('Gateway did not return a checkout payload.', status=502)
+        raise CasypayError('Gateway did not return a checkout payload.', status=502)
 
     return {
         'success': True,
-        'gateway': GATEWAY_CHANNEL,
+        'gateway': CASYPAY_CHANNEL,
         'flow': 'widget',
         'transactionId': tx.id,
         'orderId': order_id,
@@ -402,7 +402,7 @@ def verify_checkout(
     if not byte_id or not razorpay_order_id or not razorpay_payment_id or not razorpay_signature:
         raise ValueError('Payment verification details are incomplete.')
 
-    verification = paygate.verify_payment(
+    verification = casypay.verify_payment(
         byte_transaction_id=str(byte_id),
         razorpay_order_id=razorpay_order_id,
         razorpay_payment_id=razorpay_payment_id,
@@ -443,14 +443,14 @@ def abandon_checkout(user_id: int, transaction_id: int) -> dict:
 def _refresh_from_gateway(tx: Transaction) -> Transaction:
     if tx.status != Transaction.Status.PROCESSING:
         return tx
-    if _notes(tx).get('channel') == P2PPAY_CHANNEL:
-        from core import deposit_p2ppay
+    if _notes(tx).get('channel') == MOTTUPAY_CHANNEL:
+        from core import deposit_mottupay
 
-        return deposit_p2ppay.refresh(tx)
+        return deposit_mottupay.refresh(tx)
     merchant_order_id = _order_id_for(tx)
     try:
-        live = paygate.get_order_status(merchant_order_id)
-    except PaygateError:
+        live = casypay.get_order_status(merchant_order_id)
+    except CasypayError:
         return tx
     api_status = str((live or {}).get('status') or '').lower()
     utr = (live or {}).get('utr')
@@ -472,7 +472,7 @@ def get_checkout_status(user_id: int, transaction_id: int) -> dict:
     notes = _notes(tx)
     return {
         'success': True,
-        'gateway': notes.get('channel') or tx.payment_method or GATEWAY_CHANNEL,
+        'gateway': notes.get('channel') or tx.payment_method or CASYPAY_CHANNEL,
         'transactionId': tx.id,
         'orderId': _order_id_for(tx),
         'amount': float(tx.amount),
@@ -500,12 +500,12 @@ def handle_callback(order_id: str | None, status: str | None, utr: str | None = 
             tx = Transaction.objects.filter(id=tx_id, type=Transaction.TxType.DEPOSIT).first()
         except (TypeError, ValueError):
             tx = None
-    logger.info('paygate-callback order=%s status=%s utr=%s', order_id, status, utr or '-')
+    logger.info('casypay-callback order=%s status=%s utr=%s', order_id, status, utr or '-')
     if tx is None:
         return {'received': True}
-    # This callback is unsigned; P2P·PAY deposits settle only through their
+    # This callback is unsigned; Mottupay deposits settle only through their
     # own signed webhook or a GET /orders lookup.
-    if _notes(tx).get('channel') == P2PPAY_CHANNEL:
+    if _notes(tx).get('channel') == MOTTUPAY_CHANNEL:
         return {'received': True}
     if str(status or '').upper() == 'SUCCESS':
         _queue_for_admin_if_needed(tx, utr=str(utr) if utr else None)
